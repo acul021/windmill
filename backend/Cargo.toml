@@ -215,7 +215,8 @@ ee_core = [
 ]
 ee_server = ["enterprise_saml", "tantivy", "agent_worker_server", "local_reports"]
 # Edition meta-features: CE variants
-oss = ["oss_core", "all_languages", "no_auth"]
+# Upstream adds "no_auth" here, which makes every request a superadmin.
+oss = ["oss_core", "all_languages"]
 ce_rpi = ["ce_core", "all_languages"]
 ce = ["ce_rpi", "jemalloc", "dind", "agent_worker_server"]
 # Edition meta-features: EE variants
