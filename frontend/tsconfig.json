@@ -5,7 +5,7 @@
 		"lib": ["es2023", "DOM"],
 		"target": "esnext",
 		"outDir": "build",
-		"noUnusedLocals": true,
+		"noUnusedLocals": false,
 		"isolatedModules": true,
 		"resolveJsonModule": true,
 		"noImplicitAny": false,
