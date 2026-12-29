@@ -1,0 +1,1 @@
+{"name":"windmill-fork-tools","private":true,"type":"module","scripts":{"test":"node --test"},"dependencies":{"magic-string":"^1.5.4","svelte":"^5.57.0","typescript":"^5.9.3"}}

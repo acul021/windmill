@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Upstream's history holds proprietary code, so refuse to push anything that contains it.
+root=2e132878e4
+while read -r _ local_sha remote_ref _; do
+  [[ $local_sha =~ ^0+$ ]] && continue
+  if git merge-base --is-ancestor "$(git rev-parse $root)" "$local_sha" 2>/dev/null; then
+    echo "refused: $remote_ref contains the upstream history with proprietary code" >&2
+    exit 1
+  fi
+done
