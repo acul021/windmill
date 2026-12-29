@@ -1,0 +1,29 @@
+# test: script/u/user/script_to_test
+#
+# Wildcards: `*` matches one path segment, `**` matches any depth.
+#   # test: script/u/user/*
+#   # test: flow/u/team/**
+#
+# To test multiple items, list them on separate lines:
+# # test:
+# # script/u/user/script_a
+# # script/u/user/script_b
+# # flow/u/user/my_flow
+#
+# The test runs once per changed item, and that item is exposed as
+# os.environ["WM_TESTED_RUNNABLE"] (e.g. "script/u/user/script_to_test"),
+# useful for branching inside a single test script that covers multiple targets.
+#
+# A test that checks its items together can start with `# test once:` instead:
+# changes to any of them then queue a single run, with WM_TESTED_RUNNABLE empty.
+import wmill
+
+
+def main():
+    result = wmill.run_script("u/user/script_to_test", {})
+
+    # Add your assertions here
+    # if result != 42:
+    #     raise Exception(f"Expected 42, got {result}")
+
+    return result
