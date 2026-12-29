@@ -1,0 +1,90 @@
+# Windmill fork with Keycloak login
+
+This is Windmill's AGPLv3 code plus a login through Keycloak that has no user limit.
+Upstream's proprietary code is not in this repository, and neither is it in the git history.
+
+## Branches
+
+- `vendor` holds one generated commit per imported upstream release. Never edit it by hand.
+- `main` is `vendor` plus our changes.
+
+`upstream` is the remote of the original repository. Its tags are kept in `refs/upstream-tags/`
+and its history contains proprietary code, so never merge `upstream/main` and never push it.
+The `pre-push` hook refuses that. A new clone needs this setup once:
+
+```bash
+git remote add --no-tags upstream https://github.com/windmill-labs/windmill.git
+git remote set-url --push upstream DISABLED
+git config --replace-all remote.upstream.fetch '+refs/heads/main:refs/remotes/upstream/main'
+git config --add remote.upstream.fetch '+refs/tags/v*:refs/upstream-tags/v*'
+git config core.hooksPath fork/hooks
+git branch vendor origin/vendor
+```
+
+## Update to a new release
+
+```bash
+fork/import-upstream.sh v1.923.0
+git merge vendor
+```
+
+Then run the checks below. The import stops if it finds proprietary code it cannot remove.
+
+## What the import removes
+
+- Rust code that only compiles with the features `enterprise` or `private` (`strip_rust.py`).
+- Frontend branches that need a license, found through `enterpriseLicense` (`strip_frontend.mjs`).
+- Upstream's CI workflows and the scripts that fetch its private repository.
+
+Components that only a removed branch used stay in the tree as unused files.
+
+## Our changes
+
+- `backend/windmill-api/src/fork_sso.rs` is the login, with its table in the `fork_sso_identity`
+  migration. `oauth2_oss.rs` calls it in place of upstream's stubs.
+- The user limits in `oauth2_oss.rs` are gone.
+- The Cargo feature set `oss` no longer includes `no_auth`.
+- `noUnusedLocals` is off in the frontend, because removed branches leave unused imports behind.
+
+## Set up the login
+
+In Keycloak, create an OpenID Connect client with client authentication and the standard flow.
+Set the redirect URI to `<BASE_URL>/user/login_callback/keycloak` and the PKCE method to `S256`.
+Users need a verified email address.
+
+In Windmill, open the instance settings, enable Keycloak under SSO and enter the realm URL, for
+example `https://keycloak.example.com/realms/main`, with the client ID and secret. Set the
+allowed domains as well.
+
+The first login creates the account and binds it to the Keycloak user, not to the email address.
+An existing password account is not linked unless `require_preexisting_user_for_oauth` is on.
+Keycloak groups are not read.
+
+## Before going live
+
+A new instance has the account `admin@windmill.dev` with the password `changeme`, and the open
+source code cannot change passwords. So before anyone else can reach the instance:
+
+1. Sign in once through Keycloak.
+2. As `admin@windmill.dev`, make your own account a superadmin.
+3. Turn on the instance setting that disables password logins, and check that the old one fails.
+
+Do not build with the feature `no_auth` and do not set `NO_AUTH`. Both turn the login off.
+The AGPL also requires that users of the instance can get this source code.
+
+## Checks
+
+```bash
+(cd fork && node --test && ~/.cache/windmill-strip-venv/bin/python -m unittest)
+(cd backend && SQLX_OFFLINE=true cargo test -p windmill-api --lib --features oauth2 fork_sso)
+(cd frontend && npm run generate-backend-client && npm run check -- --threshold error)
+```
+
+`fork/e2e/test_sso.py` signs in through a real Keycloak and tries the known attacks. It needs an
+empty database, Keycloak with `fork/e2e/realm.json` on port 18080 and the server on port 18000:
+
+```bash
+docker run --rm -p 127.0.0.1:18080:8080 -v "$PWD/fork/e2e:/opt/keycloak/data/import:ro" \
+  quay.io/keycloak/keycloak:26.4 start-dev --import-realm
+python3 fork/e2e/test_sso.py http://localhost:18000
+```

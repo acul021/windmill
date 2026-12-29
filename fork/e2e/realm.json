@@ -1,0 +1,11 @@
+{ "realm": "test", "enabled": true, "sslRequired": "none",
+  "clients": [{ "clientId": "windmill", "secret": "test-secret", "enabled": true, "protocol": "openid-connect",
+    "publicClient": false, "standardFlowEnabled": true, "directAccessGrantsEnabled": false,
+    "redirectUris": ["http://localhost:18000/user/login_callback/keycloak"],
+    "attributes": { "pkce.code.challenge.method": "S256" } }],
+  "users": [
+    { "username": "anna", "enabled": true, "email": "anna@example.com", "emailVerified": true, "firstName": "Anna", "lastName": "A", "credentials": [{ "type": "password", "value": "pw", "temporary": false }] },
+    { "username": "ben", "enabled": true, "email": "ben@example.com", "emailVerified": false, "firstName": "Ben", "lastName": "B", "credentials": [{ "type": "password", "value": "pw", "temporary": false }] },
+    { "username": "carl", "enabled": true, "email": "carl@notexample.com", "emailVerified": true, "firstName": "Carl", "lastName": "C", "credentials": [{ "type": "password", "value": "pw", "temporary": false }] },
+    { "username": "mallory", "enabled": true, "email": "admin@windmill.dev", "emailVerified": true, "firstName": "M", "lastName": "M", "credentials": [{ "type": "password", "value": "pw", "temporary": false }] }
+  ] }
