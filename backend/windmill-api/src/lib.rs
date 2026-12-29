@@ -130,6 +130,8 @@ pub mod jobs_export;
 mod jobs_recent_runs;
 #[cfg(feature = "oauth2")]
 pub mod oauth2_oss;
+#[cfg(feature = "oauth2")]
+mod fork_sso;
 mod oidc_oss;
 mod path_autocomplete;
 mod raw_apps;

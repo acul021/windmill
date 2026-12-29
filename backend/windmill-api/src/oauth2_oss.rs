@@ -25,9 +25,10 @@ use crate::db::DB;
 use std::str;
 
 pub fn global_service() -> Router {
-    Router::new()
-        .route("/list_logins", get(list_logins))
-        .route("/list_connects", get(list_connects))
+    let router = Router::new().route("/list_connects", get(list_connects));
+    #[cfg(feature = "oauth2")]
+    let router = router.merge(crate::fork_sso::routes());
+    router
 }
 
 pub fn workspaced_service() -> Router {
@@ -53,17 +54,11 @@ pub use windmill_oauth::{OAuthClient, OAuthConfig};
 
 #[cfg(all(feature = "oauth2", not(feature = "private")))]
 pub async fn build_oauth_clients(
-    _base_url: &str,
-    _oauths_from_config: Option<HashMap<String, OAuthClient>>,
+    base_url: &str,
+    oauths_from_config: Option<HashMap<String, OAuthClient>>,
     _db: &DB,
 ) -> anyhow::Result<AllClients> {
-    // Implementation is not open source
-    return Ok(AllClients {
-        logins: HashMap::default(),
-        connects: HashMap::default(),
-        slack: None,
-        slack_signing_secret: None,
-    });
+    Ok(crate::fork_sso::build_clients(base_url, oauths_from_config))
 }
 
 #[cfg(all(feature = "oauth2", not(feature = "private")))]
@@ -78,17 +73,6 @@ pub struct TokenResponse {
     #[serde(serialize_with = "helpers::serialize_space_delimited_vec")]
     #[serde(default)]
     scope: Option<Vec<Scope>>,
-}
-
-#[derive(Serialize)]
-struct Logins {
-    oauth: Vec<String>,
-    saml: Option<String>,
-    auto_login: Option<String>,
-}
-async fn list_logins() -> error::JsonResult<Logins> {
-    // Implementation is not open source
-    return Ok(Json(Logins { oauth: vec![], saml: None, auto_login: None }));
 }
 
 /// Same shape as the enterprise response, which the connect dialog reads.
@@ -117,30 +101,6 @@ pub async fn _refresh_token(
     Err(error::Error::BadRequest(
         "Not implemented in Windmill's Open Source repository".to_string(),
     ))
-}
-
-pub async fn check_nb_of_user(db: &DB) -> error::Result<()> {
-    let nb_users_sso =
-        sqlx::query_scalar!("SELECT COUNT(*) FROM password WHERE login_type != 'password'",)
-            .fetch_one(db)
-            .await?;
-    if nb_users_sso.unwrap_or(0) >= 10 {
-        return Err(error::Error::BadRequest(
-            "You have reached the maximum number of oauth users accounts (10) without an enterprise license"
-                .to_string(),
-        ));
-    }
-
-    let nb_users = sqlx::query_scalar!("SELECT COUNT(*) FROM password",)
-        .fetch_one(db)
-        .await?;
-    if nb_users.unwrap_or(0) >= 50 {
-        return Err(error::Error::BadRequest(
-            "You have reached the maximum number of accounts (50) without an enterprise license"
-                .to_string(),
-        ));
-    }
-    return Ok(());
 }
 
 #[derive(Clone, Debug)]
