@@ -80,15 +80,34 @@ jobs:
           key: duckdb-trixie-rust1.97-${{ hashFiles('backend/windmill-duckdb-ffi-internal/**') }}
       # mold and clang: backend/.cargo/config.toml links with them.
       - if: steps.cache.outputs.cache-hit != 'true'
-        env:
-          CARGO_INCREMENTAL: "0"
         run: |
           apt-get update
-          apt-get install -y git libssl-dev pkg-config mold clang libclang-dev cmake
+          apt-get install -y git libssl-dev pkg-config mold clang libclang-dev cmake sccache zstd
+      # Most of the time goes into DuckDB's C++ code, which sccache keeps when
+      # only our side of the runner changed.
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: /sccache
+          key: duckdb-sccache-${{ github.run_id }}
+          restore-keys: duckdb-sccache-
+      - if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_INCREMENTAL: "0"
+          RUSTC_WRAPPER: sccache
+          SCCACHE_DIR: /sccache
+          SCCACHE_CACHE_SIZE: 1G
+        run: |
           cd backend/windmill-duckdb-ffi-internal
           cargo build --release -p windmill_duckdb_ffi_internal
           mkdir -p "$GITHUB_WORKSPACE/bin"
           cp target/release/windmill_duckdb_runner "$GITHUB_WORKSPACE/bin/"
+          sccache --show-stats
+      - if: always() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: /sccache
+          key: duckdb-sccache-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v7
         with:
           name: duckdb
