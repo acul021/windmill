@@ -44,6 +44,7 @@ Components that only a removed branch used stay in the tree as unused files.
   migration. `oauth2_oss.rs` calls it in place of upstream's stubs.
 - The user limits in `oauth2_oss.rs` are gone.
 - The Cargo feature set `oss` no longer includes `no_auth`.
+- The `Dockerfile` accepts `CARGO_PROFILE_RELEASE_LTO` and `CARGO_PROFILE_RELEASE_DEBUG`.
 - `noUnusedLocals` is off in the frontend, because removed branches leave unused imports behind.
 
 ## Set up the login
@@ -59,6 +60,18 @@ allowed domains as well.
 The first login creates the account and binds it to the Keycloak user, not to the email address.
 An existing password account is not linked unless `require_preexisting_user_for_oauth` is on.
 Keycloak groups are not read.
+
+## Container images
+
+`.github/workflows/images.yml` builds two images on every push to `main` and publishes them on
+`ghcr.io/acul021` with the tags `latest`, the Windmill version and `sha-<commit>`.
+
+- `windmill` is the server and the worker.
+- `windmill-extra` has the language servers for the script editor. Upstream builds it on its
+  enterprise image, we build it on our own.
+
+`docker buildx bake -f fork/docker-bake.hcl` builds the same images locally. The `Dockerfile` has
+two extra build arguments, so that the build fits on a GitHub runner.
 
 ## Before going live
 

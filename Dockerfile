@@ -147,6 +147,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM rust_base AS builder
 ARG features=""
+# Override the release profile for small build machines (fork/docker-bake.hcl).
+ARG CARGO_PROFILE_RELEASE_LTO=thin
+ARG CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
 
 # --icf=all folds byte-identical functions: generic instances get compiled again in each crate and
 # codegen unit that uses them, and folding the identical copies takes about 30 MB off the binary.

@@ -1,0 +1,58 @@
+# Builds the container images of this fork and publishes them on ghcr.io.
+# Production runs :latest (Watchtower), so every build on main gets deployed.
+# To go back, set the image to an older :sha-<commit>.
+name: Images
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "fork/e2e/**"
+  workflow_dispatch:
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      # The Rust build needs more disk than a fresh runner has free.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache /usr/share/swift /usr/local/share/powershell
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - id: version
+        run: echo "version=$(cat version.txt)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/bake-action@v6
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REVISION: ${{ github.sha }}
+        with:
+          source: .
+          files: fork/docker-bake.hcl
+          # Branches other than main only test the build.
+          push: ${{ github.ref == 'refs/heads/main' }}
+          set: |
+            *.cache-from=type=gha
+            windmill.cache-to=type=gha,mode=max,ignore-error=true
