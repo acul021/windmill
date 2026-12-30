@@ -77,7 +77,13 @@ jobs:
         uses: actions/cache@v6
         with:
           path: bin
-          key: duckdb-trixie-rust1.97-${{ hashFiles('backend/windmill-duckdb-ffi-internal/**') }}
+          # Only the sources: the runner hashes again after the build and cannot
+          # read everything in target/.
+          key: >-
+            duckdb-trixie-rust1.97-${{ hashFiles(
+            'backend/windmill-duckdb-ffi-internal/Cargo.*',
+            'backend/windmill-duckdb-ffi-internal/build.rs',
+            'backend/windmill-duckdb-ffi-internal/src/**') }}
       # mold and clang: backend/.cargo/config.toml links with them.
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
