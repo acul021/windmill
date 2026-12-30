@@ -82,6 +82,9 @@ jobs:
     container: rust:1.97-slim-trixie
     steps:
       - uses: actions/checkout@v7
+      # Before the cache step: the cache looks up only entries packed with the
+      # same program, and saving at the end of the job uses zstd.
+      - run: apt-get update && apt-get install -y zstd
       # Its own cargo project with its own lock file: same sources, same binary.
       - id: cache
         uses: actions/cache@v6
@@ -97,8 +100,7 @@ jobs:
       # mold and clang: backend/.cargo/config.toml links with them.
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          apt-get update
-          apt-get install -y git libssl-dev pkg-config mold clang libclang-dev cmake sccache zstd
+          apt-get install -y git libssl-dev pkg-config mold clang libclang-dev cmake sccache
       # Most of the time goes into DuckDB's C++ code, which sccache keeps when
       # only our side of the runner changed.
       - if: steps.cache.outputs.cache-hit != 'true'
