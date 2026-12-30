@@ -34,7 +34,9 @@ use tower_cookies::{
     Cookie, Cookies,
 };
 use windmill_api_groups::groups::{apply_instance_role, compute_effective_instance_role};
-use windmill_api_workspaces::fork_group_members::{ensure_instance_username, sync_group_members};
+use windmill_api_workspaces::fork_group_members::{
+    ensure_instance_username, lock_group_changes, sync_group_members,
+};
 use windmill_audit::{audit_oss::audit_log, ActionKind};
 use windmill_common::{
     audit::AuditAuthor,
@@ -401,14 +403,17 @@ fn groups_in(verified_id_token: &str, claim: &str) -> Result<Vec<String>> {
     }
 }
 
-/// Makes the linked instance groups of `email` match `groups`. `linked` are the names and IdP
-/// groups of all linked instance groups, whose rows the caller has locked.
+/// Makes the linked instance groups of `email` match `groups`.
 async fn sync_groups(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     email: &str,
     groups: &[String],
-    linked: &[(String, String)],
 ) -> Result<()> {
+    let linked: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, external_id FROM instance_group WHERE external_id IS NOT NULL",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
     let (join, leave): (Vec<_>, Vec<_>) =
         linked.iter().partition(|(_, external_id)| groups.contains(external_id));
     let names = |l: Vec<&(String, String)>| l.into_iter().map(|g| g.0.clone()).collect::<Vec<_>>();
@@ -524,18 +529,9 @@ async fn sign_in(
     cookies: Cookies,
 ) -> Result<()> {
     let mut tx = db.begin().await?;
-    // Before the account's row, the order in which changes of a group lock them.
-    let linked: Vec<(String, String)> = match identity.groups {
-        Some(_) => {
-            sqlx::query_as(
-                "SELECT name, external_id FROM instance_group WHERE external_id IS NOT NULL
-                 ORDER BY name FOR SHARE",
-            )
-            .fetch_all(&mut *tx)
-            .await?
-        }
-        None => vec![],
-    };
+    if identity.groups.is_some() {
+        lock_group_changes(&mut tx).await?;
+    }
     let known: Option<String> = sqlx::query_scalar(
         "SELECT email FROM fork_sso_identity WHERE issuer = $1 AND subject = $2",
     )
@@ -605,7 +601,7 @@ async fn sign_in(
 
     ensure_instance_username(&mut tx, &email).await?;
     if let Some(groups) = &identity.groups {
-        sync_groups(&mut tx, &email, groups, &linked).await?;
+        sync_groups(&mut tx, &email, groups).await?;
         sync_group_members(&mut tx, None, Some(std::slice::from_ref(&email))).await?;
     }
 

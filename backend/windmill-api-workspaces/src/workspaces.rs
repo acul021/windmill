@@ -8521,6 +8521,15 @@ async fn copy_workspace_members(
     )
     .execute(&mut **tx)
     .await?;
+    // A full copy keeps the provenance above, with the same danger: nobody would be in a group
+    // of the fork, so the next sync would remove them all.
+    sqlx::query(
+        "UPDATE usr SET added_via = NULL
+         WHERE workspace_id = $1 AND added_via->>'source' = 'instance_group'",
+    )
+    .bind(target_workspace_id)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -12412,6 +12421,9 @@ async fn unarchive_workspace(
         .await?;
     // A workspace archived when a built-in group was introduced never got it.
     insert_builtin_groups(&mut tx, &w_id).await?;
+    // Changes of its instance groups passed it by while it was archived.
+    crate::fork_group_members::lock_group_changes(&mut tx).await?;
+    crate::fork_group_members::sync_group_members(&mut tx, Some(&w_id), None).await?;
 
     audit_log(
         &mut *tx,

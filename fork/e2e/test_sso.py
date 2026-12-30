@@ -104,11 +104,12 @@ def setting(key, value):
 
 kc = f"{REALM}/protocol/openid-connect"
 setting("base_url", BASE)
-setting("oauths", {"keycloak": {
+OAUTH = {
     "id": "windmill", "secret": "test-secret", "org": REALM, "display_name": "Firma",
     "allowed_domains": ["example.com", "windmill.dev"], "logout_url": f"{kc}/logout",
     "login_config": {"auth_url": f"{kc}/auth", "token_url": f"{kc}/token",
-                     "userinfo_url": f"{kc}/userinfo", "scopes": ["openid"]}}})
+                     "userinfo_url": f"{kc}/userinfo", "scopes": ["openid"]}}
+setting("oauths", {"keycloak": OAUTH})
 import time
 for _ in range(40):
     logins = json.loads(Browser().call("GET", f"{BASE}/api/oauth/list_logins")[2])
@@ -290,6 +291,38 @@ api("groups/removeuser/managers", {"email": DORA})
 check("removing them ends it", member(DORA) is None, member(DORA))
 api("groups/delete/managers", method="DELETE")
 check("deleting a group ends its access", member(EMIL) is None, member(EMIL))
+
+move("dora", "devs", True)
+sign_in("dora")
+api("w/team/workspaces/archive", method="POST")
+move("dora", "devs", False)
+sign_in("dora")
+api("workspaces/unarchive/team", method="POST")
+check("unarchiving does not bring back revoked access", member(DORA) is None, member(DORA))
+
+move("dora", "devs", True)
+sign_in("dora")
+# The open source version allows two workspaces.
+api("workspaces/delete/other", method="DELETE")
+status, text = api("w/team/workspaces/create_fork",
+                   {"id": "team-dev", "name": "dev", "copy_members": True,
+                    "is_dev_workspace": True}, ok=False)
+check("a dev workspace with the members can be created", status in (200, 201), (status, text))
+before = member(DORA, "team-dev")
+sign_in("dora")
+check("members copied into a dev workspace stay",
+      before is not None and member(DORA, "team-dev") == before, (before, member(DORA, "team-dev")))
+
+api("groups/adduser/developers", {"email": "Emil@Example.com"})
+check("the spelling of an address does not matter", member(EMIL) is not None, member(EMIL))
+api("groups/removeuser/developers", {"email": EMIL})
+
+setting("oauths", {"keycloak": {**OAUTH, "allowed_domains": []}})
+time.sleep(1)
+odd = Browser().login("odd")
+check("an address that workspaces refuse can still sign in", odd[0] == 200, odd)
+status, text = api(attach, {"groups": ["developers"], "roles": {}}, ok=False)
+check("and does not block the group for others", status == 200, (status, text))
 
 api("groups/update/developers", {"new_summary": "", "instance_role": "devops"})
 move("dora", "devs", True)

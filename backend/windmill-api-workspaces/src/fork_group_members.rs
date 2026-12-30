@@ -20,7 +20,7 @@ use windmill_common::{
     error::{Error, Result},
     global_settings::AUTOMATE_USERNAME_CREATION_SETTING,
     usernames::{generate_instance_wide_unique_username, get_instance_username_or_create_pending},
-    users::compute_highest_workspace_role,
+    users::{compute_highest_workspace_role, usr_accepts_email},
     workspaces::check_new_member_sso,
 };
 
@@ -52,11 +52,21 @@ impl Member {
     }
 }
 
+/// Lets one transaction at a time change groups, their members or the groups of a workspace.
+/// Such a change locks rows of groups, accounts, settings and members in an order that depends
+/// on the change, so without this two of them can deadlock or miss each other. Take it first.
+pub async fn lock_group_changes(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('fork_group_members'))")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Makes the group members of workspaces match their instance groups.
 ///
 /// `workspace` limits this to one workspace and `emails` to these people. Every change of a
 /// group's members or of a workspace's groups has to be followed by a call in the same
-/// transaction, after the rows of the changed instance groups are locked.
+/// transaction, which holds the lock of [`lock_group_changes`].
 ///
 /// AUTHORIZATION: checks nothing, the caller has to.
 pub async fn sync_group_members(
@@ -64,7 +74,6 @@ pub async fn sync_group_members(
     workspace: Option<&str>,
     emails: Option<&[String]>,
 ) -> Result<()> {
-    // Sorted, so that two calls take the locks below in the same order.
     let workspaces: Vec<String> = sqlx::query_scalar(
         "SELECT w.id FROM workspace w JOIN workspace_settings ws ON ws.workspace_id = w.id
          WHERE NOT w.deleted AND w.id <> 'admins' AND ($1::text IS NULL OR w.id = $1)
@@ -87,11 +96,6 @@ async fn sync_workspace(
     w_id: &str,
     emails: Option<&[String]>,
 ) -> Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('fork_group_members:' || $1))")
-        .bind(w_id)
-        .execute(&mut **tx)
-        .await?;
-    // Read under the lock: another call may have changed both since the caller looked.
     let config: Option<serde_json::Value> =
         sqlx::query_scalar("SELECT auto_invite FROM workspace_settings WHERE workspace_id = $1")
             .bind(w_id)
@@ -134,6 +138,11 @@ async fn sync_workspace(
 
     let everyone: BTreeSet<String> = wanted.keys().cloned().chain(granted).collect();
     for email in everyone {
+        // The account before the membership, the order in which an admin's removal locks them.
+        sqlx::query("SELECT 1 FROM password WHERE email = $1 FOR UPDATE")
+            .bind(&email)
+            .execute(&mut **tx)
+            .await?;
         let current: Option<Member> = sqlx::query_as(
             "SELECT username, is_admin, workspace_role, operator, added_via FROM usr
              WHERE workspace_id = $1 AND email = $2 FOR UPDATE",
@@ -253,6 +262,10 @@ async fn member_username(
     w_id: &str,
     email: &str,
 ) -> Result<String> {
+    // `usr` has a constraint that accounts and groups do not have.
+    if !usr_accepts_email(&mut **tx, email).await? {
+        return Err(Error::BadRequest("the email address is not valid".to_string()));
+    }
     ensure_instance_username(tx, email).await?;
     let username = if automate_usernames(tx).await? {
         get_instance_username_or_create_pending(tx, email).await?
@@ -349,13 +362,12 @@ pub async fn set_instance_groups(
             "The admins workspace is reserved for superadmins".to_string(),
         ));
     }
-    // Locked before the workspace, the order every other change of a group uses.
-    let known: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM instance_group WHERE name = ANY($1) ORDER BY name FOR SHARE",
-    )
-    .bind(&config.groups)
-    .fetch_all(&mut **tx)
-    .await?;
+    lock_group_changes(tx).await?;
+    let known: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM instance_group WHERE name = ANY($1) ORDER BY name")
+            .bind(&config.groups)
+            .fetch_all(&mut **tx)
+            .await?;
     if let Some(unknown) = config.groups.iter().find(|g| !known.contains(g)) {
         return Err(Error::BadRequest(format!("There is no instance group {unknown}")));
     }
@@ -370,10 +382,6 @@ pub async fn set_instance_groups(
         )));
     }
     let roles: HashMap<_, _> = config.roles.iter().filter(|(g, _)| known.contains(g)).collect();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('fork_group_members:' || $1))")
-        .bind(w_id)
-        .execute(&mut **tx)
-        .await?;
     sqlx::query(
         "UPDATE workspace_settings SET auto_invite =
              CASE WHEN jsonb_typeof(auto_invite) = 'object' THEN auto_invite ELSE '{}'::jsonb END

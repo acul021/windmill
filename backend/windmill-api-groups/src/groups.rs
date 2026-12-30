@@ -513,6 +513,7 @@ async fn update_igroup(
 ) -> Result<String> {
     require_super_admin(&db, &authed).await?;
     let mut tx: Transaction<'_, Postgres> = db.begin().await?;
+    windmill_api_workspaces::fork_group_members::lock_group_changes(&mut tx).await?;
 
     let old = sqlx::query!(
         "SELECT instance_role, external_id, scim_display_name IS NOT NULL AS \"scim_managed!\"
@@ -698,6 +699,7 @@ async fn delete_igroup(
 ) -> Result<String> {
     require_super_admin(&db, &authed).await?;
     let mut tx: Transaction<'_, Postgres> = db.begin().await?;
+    windmill_api_workspaces::fork_group_members::lock_group_changes(&mut tx).await?;
 
     // FOR UPDATE: the group row is the group-level mutex, taken before the workspace
     // advisory locks (see reconcile_workspace_instance_groups).
@@ -1027,6 +1029,8 @@ async fn add_user_igroup(
     Json(Email { email }): Json<Email>,
 ) -> Result<String> {
     require_super_admin(&db, &authed).await?;
+    // Accounts are stored in lower case, another spelling would never match one.
+    let email = email.trim().to_lowercase();
 
     // `email_to_igroup` has no shape constraint of its own; `usr`, which the member is
     // promoted into on reconcile, has `proper_email`, and a value failing it there would
@@ -1038,6 +1042,7 @@ async fn add_user_igroup(
     }
 
     let mut tx: Transaction<'_, Postgres> = db.begin().await?;
+    windmill_api_workspaces::fork_group_members::lock_group_changes(&mut tx).await?;
 
     // FOR UPDATE: the group row is the group-level mutex, taken before the workspace
     // advisory locks (see reconcile_workspace_instance_groups).
@@ -1368,6 +1373,7 @@ async fn remove_user_igroup(
 ) -> Result<String> {
     require_super_admin(&db, &authed).await?;
     let mut tx = db.begin().await?;
+    windmill_api_workspaces::fork_group_members::lock_group_changes(&mut tx).await?;
 
     // FOR UPDATE: the group row is the group-level mutex, taken before the workspace
     // advisory locks (see reconcile_workspace_instance_groups).

@@ -130,6 +130,24 @@
       "groups": [
         "/leads"
       ]
+    },
+    {
+      "username": "odd",
+      "enabled": true,
+      "email": "odd@intern",
+      "emailVerified": true,
+      "firstName": "O",
+      "lastName": "D",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "pw",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/devs"
+      ]
     }
   ],
   "groups": [
