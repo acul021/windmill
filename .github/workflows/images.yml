@@ -21,11 +21,6 @@ on:
       - "fork/e2e/**"
   workflow_dispatch:
 
-# A newer push waits for the running build, which still fills the caches.
-concurrency:
-  group: images-${{ github.ref }}
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
@@ -103,6 +98,11 @@ jobs:
 
   rust:
     needs: frontend
+    # One at a time per branch, so that the next build finds the cache of this
+    # one. The other jobs of a newer push start right away.
+    concurrency:
+      group: images-rust-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     # The Debian release of the image, so that the binary finds its libraries.
@@ -238,6 +238,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: image
     runs-on: ubuntu-24.04
+    concurrency:
+      group: images-publish
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -248,7 +251,21 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - run: |
+      # Builds overlap, so an older one can get here after a newer one.
+      - name: Move the tags unless a newer commit is published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          published=$(docker buildx imagetools inspect "$REGISTRY/windmill-extra:latest" --format '{{json .Image}}' |
+            jq -r '[.. | .Labels? // empty | .["org.opencontainers.image.revision"] // empty] | first // empty') || published=
+          if [ -n "$published" ]; then
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" --jq .status) || status=unknown
+            echo "This commit compared with the published $published: $status"
+            if [ "$status" = behind ]; then
+              echo "::notice::A newer commit is already published, the tags stay."
+              exit 0
+            fi
+          fi
           for image in windmill windmill-extra; do
             docker buildx imagetools create \
               -t "$REGISTRY/$image:latest" -t "$REGISTRY/$image:$(cat version.txt)" \
