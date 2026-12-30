@@ -1445,7 +1445,7 @@ export const settings: Record<string, Setting[]> = {
 		{
 			label: 'Webhook base url',
 			description:
-				'Base url GitHub delivers git sync webhooks to, without trailing slash. Leave empty to use the instance base url. Set it when GitHub cannot reach the base url and a separate ingress fronts this instance for inbound webhooks.',
+				'Base url GitHub delivers git sync and GitHub trigger webhooks to, without trailing slash. Leave empty to use the instance base url. Set it when GitHub cannot reach the base url and a separate ingress fronts this instance for inbound webhooks. Existing GitHub triggers move to it when saved again.',
 			key: 'github_app_webhook_base_url',
 			fieldType: 'webhook_base_url',
 			placeholder: 'https://windmill-webhooks.company.com',
@@ -1859,6 +1859,9 @@ export const nestedSensitiveFields: Record<string, string[]> = {
 	external_secrets: ['vault.token', 'vault.approle_secret_id']
 }
 
+/** The secrets of each entry of the `oauths` setting. */
+export const oauthSensitiveFields = ['secret', 'signing_secret', 'app_token']
+
 // A field may name one nested level, `parent.child`.
 export function getField(obj: any, field: string): any {
 	const [a, b] = field.split('.')
@@ -1897,12 +1900,16 @@ export function maskSensitive(
 		if (key === 'oauths' && typeof value === 'object' && value !== null) {
 			const maskedOauths: Record<string, any> = {}
 			for (const [provider, config] of Object.entries(value as Record<string, any>)) {
-				if (typeof config === 'object' && config !== null && 'secret' in config) {
-					const m = mask(config.secret, initialOauths?.[provider]?.secret)
-					maskedOauths[provider] = m ? { ...config, secret: m } : config
-				} else {
+				if (typeof config !== 'object' || config === null) {
 					maskedOauths[provider] = config
+					continue
 				}
+				const cp = { ...config }
+				for (const field of oauthSensitiveFields) {
+					const m = mask(cp[field], initialOauths?.[provider]?.[field])
+					if (m) cp[field] = m
+				}
+				maskedOauths[provider] = cp
 			}
 			masked[key] = maskedOauths
 		} else if (key in nestedSensitiveFields && typeof value === 'object' && value !== null) {
