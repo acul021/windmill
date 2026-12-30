@@ -83,10 +83,13 @@ jobs:
         with:
           path: bin
           key: duckdb-trixie-rust1.97-${{ hashFiles('backend/windmill-duckdb-ffi-internal/**') }}
+      # mold and clang: backend/.cargo/config.toml links with them.
       - if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_INCREMENTAL: "0"
         run: |
           apt-get update
-          apt-get install -y git libssl-dev pkg-config clang libclang-dev cmake
+          apt-get install -y git libssl-dev pkg-config mold clang libclang-dev cmake
           cd backend/windmill-duckdb-ffi-internal
           cargo build --release -p windmill_duckdb_ffi_internal
           mkdir -p "$GITHUB_WORKSPACE/bin"
