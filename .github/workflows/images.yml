@@ -9,6 +9,10 @@
 # mirror the stages windmill_duckdb_ffi_internal_builder and builder there:
 # compare them after every upstream update.
 #
+# Every job runs once at a time per branch, in the order of the pushes, so that
+# it finds the cache of the one before. "queue: max" lets all of them wait;
+# without it a newer waiting job cancels the older one.
+#
 # Production runs :latest (Watchtower), so every build on main gets deployed.
 # To go back, set the image to an older :sha-<commit>.
 name: Images
@@ -29,6 +33,9 @@ env:
 
 jobs:
   frontend:
+    concurrency:
+      group: images-frontend-${{ github.ref }}
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -67,6 +74,9 @@ jobs:
           retention-days: 1
 
   duckdb:
+    concurrency:
+      group: images-duckdb-${{ github.ref }}
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     container: rust:1.97-slim-trixie
@@ -123,11 +133,9 @@ jobs:
 
   rust:
     needs: frontend
-    # One at a time per branch, so that the next build finds the cache of this
-    # one. The other jobs of a newer push start right away.
     concurrency:
       group: images-rust-${{ github.ref }}
-      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     # The Debian release of the image, so that the binary finds its libraries.
@@ -226,6 +234,9 @@ jobs:
   image:
     name: image (${{ matrix.image }})
     needs: [rust, duckdb]
+    concurrency:
+      group: images-image-${{ matrix.image }}-${{ github.ref }}
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -285,8 +296,8 @@ jobs:
     needs: image
     runs-on: ubuntu-24.04
     concurrency:
-      group: images-publish
-      cancel-in-progress: false
+      group: images-publish-${{ github.ref }}
+      queue: max
     permissions:
       contents: read
       packages: write
