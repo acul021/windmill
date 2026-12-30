@@ -70,6 +70,10 @@ Keycloak groups are not read.
 - `windmill-extra` has the language servers for the script editor. Upstream builds it on its
   enterprise image, we build it on our own.
 
+The workflow compiles the frontend and the binaries in jobs of their own and hands them to the
+`Dockerfile`. Its Rust jobs repeat packages and commands from the `Dockerfile`, so compare the two
+after an upstream update. Branches named `ci-*` build and test the images without publishing them.
+
 `docker buildx bake -f fork/docker-bake.hcl` builds the same images locally. The `Dockerfile` has
 two extra build arguments, so that the build fits on a GitHub runner.
 

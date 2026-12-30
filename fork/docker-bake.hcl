@@ -4,6 +4,9 @@
 variable "REGISTRY" { default = "ghcr.io/acul021" }
 variable "VERSION" { default = "dev" }
 variable "REVISION" { default = "" }
+# Directory with usr/src/app/{windmill,windmill_duckdb_runner}. Empty: the
+# Dockerfile compiles them.
+variable "BINARIES_DIR" { default = "" }
 
 group "default" {
   targets = ["windmill", "extra"]
@@ -12,14 +15,6 @@ group "default" {
 target "common" {
   context   = "."
   platforms = ["linux/amd64"]
-  args = {
-    # Never add enterprise, private or no_auth here.
-    features = "oss,jemalloc"
-    # Fat debug info and link time optimization need more memory and disk than
-    # the GitHub runner has.
-    CARGO_PROFILE_RELEASE_LTO   = "off"
-    CARGO_PROFILE_RELEASE_DEBUG = "0"
-  }
   labels = {
     "org.opencontainers.image.source"   = "https://github.com/acul021/windmill"
     "org.opencontainers.image.version"  = VERSION
@@ -28,15 +23,31 @@ target "common" {
   }
 }
 
+# Upstream's Dockerfile.
+target "app" {
+  inherits = ["common"]
+  contexts = BINARIES_DIR == "" ? {} : { prebuilt = BINARIES_DIR }
+  args = {
+    BINARIES   = BINARIES_DIR == "" ? "build" : "image"
+    BASE_IMAGE = BINARIES_DIR == "" ? "scratch" : "prebuilt"
+    # Never add enterprise, private or no_auth here.
+    features = "oss,jemalloc"
+    # Fat debug info and link time optimization need more memory and disk than
+    # the GitHub runner has.
+    CARGO_PROFILE_RELEASE_LTO   = "off"
+    CARGO_PROFILE_RELEASE_DEBUG = "0"
+  }
+}
+
 # Server and worker.
 target "windmill" {
-  inherits = ["common"]
+  inherits = ["app"]
   tags     = tags("windmill")
 }
 
 # Only the base of "extra", never published.
 target "slim" {
-  inherits = ["common"]
+  inherits = ["app"]
   target   = "slim"
 }
 

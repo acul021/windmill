@@ -1,76 +1,253 @@
 # Builds the container images of this fork and publishes them on ghcr.io.
+#
+#   frontend -> rust -+-> image (windmill)       -+-> publish
+#   duckdb -----------+-> image (windmill-extra) -+
+#
+# The binaries are compiled here, not in the Dockerfile, so that cargo's cache
+# survives between runs. Upstream's Dockerfile takes them over with
+# BINARIES=image. Packages and build commands of the jobs "duckdb" and "rust"
+# mirror the stages windmill_duckdb_ffi_internal_builder and builder there:
+# compare them after every upstream update.
+#
 # Production runs :latest (Watchtower), so every build on main gets deployed.
 # To go back, set the image to an older :sha-<commit>.
 name: Images
 
 on:
   push:
-    branches: [main]
+    branches: [main, "ci-*"]
     paths-ignore:
       - "**.md"
       - "fork/e2e/**"
   workflow_dispatch:
 
+# A newer push waits for the running build, which still fills the caches.
 concurrency:
   group: images-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
-  packages: write
+
+env:
+  REGISTRY: ghcr.io/acul021
 
 jobs:
-  build:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: bash ./build_openapi.sh
+        working-directory: backend/windmill-api
+      - name: Build
+        working-directory: frontend
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+          WM_BUILD_VERSION: ${{ github.sha }}
+        run: |
+          mkdir -p static/tsdocs static/pydocs
+          cp -r ../typescript-client/docs/. static/tsdocs/
+          cp -r ../python-client/docs/. static/pydocs/
+          npm run generate-backend-client
+          npm run build
+          node scripts/compress_for_embed.mjs build build_embed
+      - run: |
+          tar -cf frontend.tar -C frontend/build_embed .
+          tar -cf openapi.tar -C backend/windmill-api openapi-deref.yaml openapi-deref.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend
+          path: |
+            frontend.tar
+            openapi.tar
+          compression-level: 0
+          retention-days: 1
+
+  duckdb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container: rust:1.97-slim-trixie
+    steps:
+      - uses: actions/checkout@v7
+      # Its own cargo project with its own lock file: same sources, same binary.
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: bin
+          key: duckdb-trixie-rust1.97-${{ hashFiles('backend/windmill-duckdb-ffi-internal/**') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          apt-get update
+          apt-get install -y git libssl-dev pkg-config clang libclang-dev cmake
+          cd backend/windmill-duckdb-ffi-internal
+          cargo build --release -p windmill_duckdb_ffi_internal
+          mkdir -p "$GITHUB_WORKSPACE/bin"
+          cp target/release/windmill_duckdb_runner "$GITHUB_WORKSPACE/bin/"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: duckdb
+          path: bin/windmill_duckdb_runner
+          if-no-files-found: error
+          retention-days: 1
+
+  rust:
+    needs: frontend
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    # The Debian release of the image, so that the binary finds its libraries.
+    container:
+      image: rust:1.97-slim-trixie
+      volumes:
+        - /usr/local/lib/android:/host/android
+        - /usr/share/dotnet:/host/dotnet
+    env:
+      # Never add enterprise, private or no_auth here.
+      FEATURES: oss,jemalloc
+      SQLX_OFFLINE: "true"
+      CARGO_INCREMENTAL: "0"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      # Debug info and link time optimization need more memory and disk than the
+      # runner has.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold -C link-arg=-Wl,--icf=all
+      RUSTC_WRAPPER: sccache
+      SCCACHE_DIR: /sccache
+      SCCACHE_CACHE_SIZE: 3G
     steps:
-      # The Rust build needs more disk than a fresh runner has free.
       - name: Free disk space
+        run: rm -rf /host/android/* /host/dotnet/* && df -h /
+      - run: |
+          apt-get update
+          apt-get install -y git libssl-dev pkg-config npm nodejs mold clang libclang-dev cmake curl zstd \
+            sccache libxml2-dev libxmlsec1-dev libkrb5-dev libsasl2-dev libcurl4-openssl-dev
+      - uses: actions/checkout@v7
+      # Windmill reads its version from `git describe` and compares it with that
+      # of the workers. Upstream's tags are not in this repository.
+      - run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git tag "v$(cat version.txt)"
+          git describe --tag --always
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend
+      - run: |
+          mkdir -p frontend/build
+          tar -xf frontend.tar -C frontend/build
+          tar -xf openapi.tar -C backend/windmill-api
+          rm frontend.tar openapi.tar
+          test -f frontend/build/200.html
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            /sccache
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+          key: rust-${{ github.run_id }}
+          restore-keys: rust-
+      - run: cargo build --release --features "$FEATURES"
+        working-directory: backend
+      # Also after a failure, so that the next attempt continues from here.
+      - if: always()
+        run: sccache --show-stats; sccache --stop-server || true; df -h /; du -sh /sccache
+      - if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            /sccache
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+          key: rust-${{ github.run_id }}-${{ github.run_attempt }}
+      - run: strip backend/target/release/windmill && ls -lh backend/target/release/windmill
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windmill
+          path: backend/target/release/windmill
+          if-no-files-found: error
+          retention-days: 1
+
+  image:
+    name: image (${{ matrix.image }})
+    needs: [rust, duckdb]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: windmill, image: windmill }
+          - { target: extra, image: windmill-extra }
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc && df -h /
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "{windmill,duckdb}"
+          merge-multiple: true
+          path: dist/usr/src/app
+      - run: chmod 755 dist/usr/src/app/* && ls -lh dist/usr/src/app
+      - id: version
+        run: echo "version=$(cat version.txt)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/bake-action@v7
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REVISION: ${{ github.sha }}
+          BINARIES_DIR: ./dist
+        with:
+          source: .
+          files: fork/docker-bake.hcl
+          targets: ${{ matrix.target }}
+          load: true
+          set: |
+            *.cache-from=type=gha,scope=${{ matrix.target }}
+            ${{ matrix.target }}.cache-to=type=gha,mode=max,scope=${{ matrix.target }},ignore-error=true
+      # Fails when a library is missing or the version is wrong.
+      - name: Test the binary in the image
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache /usr/share/swift /usr/local/share/powershell
-          df -h /
-
-      - uses: actions/checkout@v4
-
-      - id: buildx
-        uses: docker/setup-buildx-action@v3
-
-      - uses: docker/login-action@v3
+          out=$(docker run --rm --entrypoint windmill "$REGISTRY/${{ matrix.image }}:latest" version)
+          echo "$out"
+          grep -qF "v${{ steps.version.outputs.version }}" <<< "$out"
+      - if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - if: github.ref == 'refs/heads/main'
+        run: docker push "$REGISTRY/${{ matrix.image }}:sha-${GITHUB_SHA::7}"
 
-      # Windmill reads its version from `git describe` and compares it with that
-      # of the workers. Upstream's tags are not in this repository.
-      - id: version
-        run: |
-          git tag "v$(cat version.txt)"
-          echo "version=$(cat version.txt)" >> "$GITHUB_OUTPUT"
-
-      # sccache's directory is a build volume, which a fresh runner starts
-      # without. Restored here, so only changed crates compile again.
-      - uses: actions/cache@v4
+  # Moves the tags only when both images are there, so that Watchtower never
+  # pairs a new server with an old windmill-extra.
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
         with:
-          path: sccache
-          key: sccache-${{ github.sha }}
-          restore-keys: sccache-
-      - uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3.4.0
-        with:
-          builder: ${{ steps.buildx.outputs.name }}
-          cache-map: |
-            { "sccache": "/backend/sccache" }
-
-      - uses: docker/bake-action@v6
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          REVISION: ${{ github.sha }}
-        with:
-          source: .
-          files: fork/docker-bake.hcl
-          # Branches other than main only test the build.
-          push: ${{ github.ref == 'refs/heads/main' }}
-          set: |
-            *.cache-from=type=gha
-            windmill.cache-to=type=gha,mode=max,ignore-error=true
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: |
+          for image in windmill windmill-extra; do
+            docker buildx imagetools create \
+              -t "$REGISTRY/$image:latest" -t "$REGISTRY/$image:$(cat version.txt)" \
+              "$REGISTRY/$image:sha-${GITHUB_SHA::7}"
+          done
