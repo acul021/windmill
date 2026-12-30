@@ -23,7 +23,7 @@ use crate::{
         JobStagingDir, OccupancyMetrics, DEV_CONF_NSJAIL,
     },
     handle_child::handle_child,
-    is_sandboxing_enabled, read_ee_registry, GoBuildLimits, DISABLE_NUSER, GOPRIVATE, GOPROXY,
+    is_sandboxing_enabled, GoBuildLimits, DISABLE_NUSER, GOPRIVATE, GOPROXY,
     GO_BIN_CACHE_DIR, GO_BUILD_LIMITS, GO_CACHE_DIR, HOME_ENV, NSJAIL_PATH, PATH_ENV, PROXY_ENVS,
     TRACING_PROXY_CA_CERT_PATH, TZ_ENV,
 };
@@ -839,26 +839,10 @@ pub async fn handle_go_job(
             })
             .env("HOME", HOME_ENV.as_str());
 
-        if let Some(ref goprivate) = read_ee_registry(
-            GOPRIVATE.clone(),
-            "go private",
-            &job.id,
-            &job.workspace_id,
-            conn,
-        )
-        .await
-        {
+        if let Some(ref goprivate) = *GOPRIVATE {
             run_go.env("GOPRIVATE", goprivate);
         }
-        if let Some(ref goproxy) = read_ee_registry(
-            GOPROXY.clone(),
-            "go proxy",
-            &job.id,
-            &job.workspace_id,
-            conn,
-        )
-        .await
-        {
+        if let Some(ref goproxy) = *GOPROXY {
             run_go.env("GOPROXY", goproxy);
         }
 
@@ -1045,17 +1029,13 @@ pub async fn install_go_dependencies(
 
     let mut envs = go_toolchain_envs(GoToolchainStep::Mod);
     envs.extend(PROXY_ENVS.iter().map(|(k, v)| (k.to_string(), v.clone())));
-    if let Some(goprivate) =
-        read_ee_registry(GOPRIVATE.clone(), "go private", job_id, w_id, conn).await
-    {
+    if let Some(goprivate) = GOPRIVATE.clone() {
         envs.push(("GOPRIVATE".to_string(), goprivate));
     }
 
     // TODO: Remove if no incidents reported
     if !std::env::var("WMDEBUG_NO_GOPROXY_ON_TIDY").ok().is_some() {
-        if let Some(goproxy) =
-            read_ee_registry(GOPROXY.clone(), "go proxy", job_id, w_id, conn).await
-        {
+        if let Some(goproxy) = GOPROXY.clone() {
             envs.push(("GOPROXY".to_string(), goproxy));
         }
     }
