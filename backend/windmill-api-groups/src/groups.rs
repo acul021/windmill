@@ -732,7 +732,12 @@ async fn delete_igroup(
         let effective_role = compute_effective_instance_role(email, &mut tx).await?;
         apply_instance_role(email, effective_role.as_deref(), &mut tx).await?;
     }
-
+    windmill_api_workspaces::fork_group_members::sync_group_members(
+        &mut tx,
+        None,
+        Some(&affected_members),
+    )
+    .await?;
 
     audit_log(
         &mut *tx,
@@ -1071,6 +1076,12 @@ async fn add_user_igroup(
     apply_instance_role(&email, effective_role.as_deref(), &mut tx).await?;
 
     // Sync workspace membership derived from this instance group.
+    windmill_api_workspaces::fork_group_members::sync_group_members(
+        &mut tx,
+        None,
+        Some(std::slice::from_ref(&email)),
+    )
+    .await?;
 
     tx.commit().await?;
     Ok(format!("Added {} to igroup {}", email, name))
@@ -1397,6 +1408,12 @@ async fn remove_user_igroup(
     // Re-derive workspace membership now that the base tables reflect the removal: drops the
     // user where this group was their only access source, or re-roles them from the groups
     // they still belong to.
+    windmill_api_workspaces::fork_group_members::sync_group_members(
+        &mut tx,
+        None,
+        Some(std::slice::from_ref(&email)),
+    )
+    .await?;
 
     tx.commit().await?;
     Ok(format!("Removed {} from igroup {}", email, name))

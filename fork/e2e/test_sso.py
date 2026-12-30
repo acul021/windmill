@@ -10,6 +10,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 BASE = sys.argv[1].rstrip("/")
@@ -165,6 +166,162 @@ check("unknown provider is refused", status == 400, (status, text))
 
 status, headers, text = anna.call("GET", f"{BASE}/api/auth/logout")
 check("logout ends the Windmill session", anna.whoami() is None, (status, text))
+
+# --- Groups. dora is in devs and unlinked at Keycloak, emil in leads.
+
+
+def api(path, body=None, method=None, token=None, ok=True):
+    method = method or ("GET" if body is None else "POST")
+    status, _, text = root.call(method, f"{BASE}/api/{path}", body=body, token=token or admin)
+    if ok:
+        assert status in (200, 201), (path, status, text)
+    try:
+        return status, json.loads(text)
+    except ValueError:
+        return status, text
+
+
+KC_ADMIN = REALM.replace("/realms/", "/admin/realms/")
+
+
+def move(user, group, join):
+    """Change a membership at Keycloak."""
+    kc_admin = Browser()
+    _, _, text = kc_admin.call(
+        "POST", REALM.rsplit("/", 1)[0] + "/master/protocol/openid-connect/token",
+        form={"grant_type": "password", "client_id": "admin-cli",
+              "username": "admin", "password": "admin"})
+    token = json.loads(text)["access_token"]
+
+    def find(kind, query, key, name):
+        _, _, found = kc_admin.call("GET", f"{KC_ADMIN}/{kind}?{query}", token=token)
+        return next(x["id"] for x in json.loads(found) if x[key] == name)
+
+    user_id = find("users", f"username={user}&exact=true", "username", user)
+    group_id = find("groups", f"search={group}", "name", group)
+    status, _, text = kc_admin.call("PUT" if join else "DELETE",
+                                    f"{KC_ADMIN}/users/{user_id}/groups/{group_id}", token=token)
+    assert status == 204, (status, text)
+
+
+def sign_in(user):
+    browser = Browser()
+    status, _, text = browser.login(user)
+    assert status == 200, (user, status, text)
+    return browser
+
+
+def groups_of(email):
+    _, groups = api("groups/list")
+    return sorted(g["name"] for g in groups if email in (g.get("emails") or []))
+
+
+def member(email, workspace="team"):
+    _, users = api(f"w/{workspace}/users/list")
+    user = next((u for u in users if u["email"] == email), None)
+    return user and (user["is_admin"], user["operator"], (user.get("added_via") or {}).get("group"))
+
+
+DORA, EMIL = "dora@example.com", "emil@example.com"
+for name, idp in (("developers", "devs"), ("managers", "leads"), ("manual", None)):
+    api("groups/create", {"name": name, "external_id": idp})
+api("workspaces/create", {"id": "team", "name": "team"})
+api("workspaces/create", {"id": "other", "name": "other"})
+
+sign_in("dora")
+check("without the setting, groups are ignored", groups_of(DORA) == [], groups_of(DORA))
+status, text = api("w/other/workspaces/add_user", {"email": DORA, "is_admin": False, "operator": False},
+                   ok=False)
+check("an SSO account can be added to a workspace", status == 201, (status, text))
+
+setting("sso_groups_claim", "groups")
+attach = "w/team/workspaces/edit_instance_groups"
+api(attach, {"groups": ["developers"], "roles": {"developers": "operator"}})
+check("a group without members adds nobody", member(DORA) is None, member(DORA))
+dora = sign_in("dora")
+check("login joins the linked group only", groups_of(DORA) == ["developers"], groups_of(DORA))
+check("the group gives access to its workspace",
+      member(DORA) == (False, True, "developers"), member(DORA))
+check("a member added by hand stays as they are",
+      member(DORA, "other") == (False, False, None), member(DORA, "other"))
+status, _, text = dora.call("GET", f"{BASE}/api/w/team/users/whoami")
+check("the member can use the workspace", status == 200, (status, text))
+status, _, text = dora.call("POST", f"{BASE}/api/{attach}", body={"groups": [], "roles": {}})
+check("a member who is no admin cannot change the groups", status in (400, 401, 403), (status, text))
+status, text = api(attach, {"groups": ["nope"], "roles": {}}, ok=False)
+check("an unknown group is refused", status == 400, (status, text))
+status, text = api(attach, {"groups": ["developers"], "roles": {"developers": "nope"}}, ok=False)
+check("an unknown role is refused", status == 400, (status, text))
+
+api("groups/adduser/manual", {"email": DORA})
+api(attach, {"groups": ["developers", "managers"],
+             "roles": {"developers": "developer", "managers": "admin"}})
+check("a changed role reaches the members at once",
+      member(DORA) == (False, False, "developers"), member(DORA))
+move("dora", "leads", True)
+check("a change at Keycloak waits for the next login", groups_of(DORA) == ["developers", "manual"])
+sign_in("dora")
+check("the highest role of several groups counts",
+      member(DORA) == (True, False, "managers"), member(DORA))
+sign_in("emil")
+check("a first login gets its groups too", member(EMIL) == (True, False, "managers"), member(EMIL))
+
+move("dora", "leads", False)
+sign_in("dora")
+check("leaving a group takes its role", member(DORA) == (False, False, "developers"), member(DORA))
+move("dora", "devs", False)
+sign_in("dora")
+check("a group without a link is left alone", groups_of(DORA) == ["manual"], groups_of(DORA))
+check("leaving the last group ends the access", member(DORA) is None, member(DORA))
+check("but not the one given by hand", member(DORA, "other") is not None)
+
+# Without any group Keycloak leaves the claim out.
+move("dora", "unlinked", False)
+move("dora", "devs", True)
+sign_in("dora")
+move("dora", "devs", False)
+check("dora is back for the next check", member(DORA) is not None)
+sign_in("dora")
+check("a missing claim means no groups", member(DORA) is None, member(DORA))
+
+api("groups/adduser/managers", {"email": DORA})
+check("adding someone by hand gives access", member(DORA) == (True, False, "managers"), member(DORA))
+api("groups/removeuser/managers", {"email": DORA})
+check("removing them ends it", member(DORA) is None, member(DORA))
+api("groups/delete/managers", method="DELETE")
+check("deleting a group ends its access", member(EMIL) is None, member(EMIL))
+
+api("groups/update/developers", {"new_summary": "", "instance_role": "devops"})
+move("dora", "devs", True)
+dora = sign_in("dora")
+me = dora.whoami()
+check("a role on the group is applied and the new session works",
+      bool(me) and me.get("devops") is True and not me.get("super_admin"), me)
+move("dora", "devs", False)
+after = sign_in("dora").whoami()
+check("and is lost with the group", bool(after) and not after.get("devops"), after)
+# The server clears deleted sessions from its cache every few seconds.
+for _ in range(60):
+    if dora.whoami() is None:
+        break
+    time.sleep(0.5)
+check("older sessions end with the role", dora.whoami() is None)
+
+move("dora", "devs", True)
+with ThreadPoolExecutor(12) as pool:
+    logins = [pool.submit(lambda u: Browser().login(u)[0], u) for u in ["dora", "emil"] * 8]
+    edits = [pool.submit(api, f"groups/{'adduser' if i % 2 else 'removeuser'}/developers",
+                         {"email": EMIL}, None, None, False) for i in range(16)]
+    edits += [pool.submit(api, attach, {"groups": ["developers"], "roles": {}}, None, None, False)
+              for i in range(8)]
+    results = [f.result() for f in logins] + [f.result()[0] for f in edits]
+check("logins and changes at the same time all succeed", set(results) == {200}, results)
+check("and leave the right members", member(DORA) == (False, False, "developers"), member(DORA))
+
+setting("sso_groups_claim", "email_verified")
+refused_login = Browser().login("dora")
+check("a claim that is no list of groups stops the login", refused_login[0] >= 400, refused_login)
+setting("sso_groups_claim", "")
 
 print(f"{failures} failed" if failures else "all passed")
 sys.exit(bool(failures))

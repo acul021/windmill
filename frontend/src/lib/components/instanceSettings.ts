@@ -927,7 +927,6 @@ export const settings: Record<string, Setting[]> = {
 			fieldType: 'text',
 			placeholder: 'groups',
 			storage: 'setting',
-			ee_only: '',
 			actionButton: manageInstanceGroupsButton
 		},
 		{

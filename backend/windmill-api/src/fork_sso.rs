@@ -10,6 +10,9 @@
 //! An account is bound to the issuer and subject of its first SSO login in `fork_sso_identity`.
 //! The email address is only used to find the account for that first login, and only when
 //! Keycloak marks it as verified.
+//!
+//! With the setting `sso_groups_claim`, every login also updates the account's instance groups.
+//! Only groups linked to an IdP group (`instance_group.external_id`) take part.
 
 use std::collections::HashMap;
 
@@ -30,11 +33,15 @@ use tower_cookies::{
     cookie::{time::Duration, SameSite},
     Cookie, Cookies,
 };
+use windmill_api_groups::groups::{apply_instance_role, compute_effective_instance_role};
+use windmill_api_workspaces::fork_group_members::{ensure_instance_username, sync_group_members};
 use windmill_audit::{audit_oss::audit_log, ActionKind};
 use windmill_common::{
     audit::AuditAuthor,
     error::{Error, JsonResult, Result},
-    global_settings::{load_value_from_global_settings, AUTO_LOGIN_PROVIDER_SETTING},
+    global_settings::{
+        load_value_from_global_settings, AUTO_LOGIN_PROVIDER_SETTING, SSO_GROUPS_CLAIM_SETTING,
+    },
     oauth2::REQUIRE_PREEXISTING_USER_FOR_OAUTH,
     users::{refuse_reserved_email, PENDING_OAUTH_LOGIN_TYPE},
     BASE_URL,
@@ -308,6 +315,8 @@ struct Identity {
     subject: String,
     email: String,
     name: Option<String>,
+    /// Their groups at the identity provider. `None` when groups are not synced.
+    groups: Option<Vec<String>>,
 }
 
 async fn login_callback(
@@ -356,6 +365,12 @@ async fn login_callback(
         claims.email_verified(),
         provider.entry.allowed_domains.as_deref(),
     )?;
+    let groups = load_value_from_global_settings(&db, SSO_GROUPS_CLAIM_SETTING)
+        .await?
+        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+        .filter(|claim| !claim.is_empty())
+        .map(|claim| groups_in(&id_token.to_string(), &claim))
+        .transpose()?;
     let identity = Identity {
         issuer: provider.issuer.clone(),
         subject: claims.subject().to_string(),
@@ -364,9 +379,72 @@ async fn login_callback(
             .name()
             .and_then(|n| n.get(None))
             .map(|n| n.to_string()),
+        groups,
     };
     sign_in(&db, &client, &identity, &id_token.to_string(), cookies).await?;
     Ok("Successfully logged in".to_string())
+}
+
+/// The values of `claim` in an ID token whose signature has been checked. Keycloak leaves the
+/// claim out for someone without groups, so a missing claim means no groups.
+fn groups_in(verified_id_token: &str, claim: &str) -> Result<Vec<String>> {
+    let unreadable = || Error::internal_err("Could not read the groups of the ID token");
+    let payload = verified_id_token.split('.').nth(1).ok_or_else(unreadable)?;
+    let payload = URL_SAFE_NO_PAD.decode(payload).map_err(|_| unreadable())?;
+    let claims: serde_json::Value =
+        serde_json::from_slice(&payload).map_err(|_| unreadable())?;
+    match claims.get(claim) {
+        None | Some(serde_json::Value::Null) => Ok(vec![]),
+        Some(serde_json::Value::String(group)) => Ok(vec![group.clone()]),
+        Some(groups) => serde_json::from_value(groups.clone())
+            .map_err(|_| Error::BadConfig(format!("The claim {claim} is not a list of groups"))),
+    }
+}
+
+/// Makes the linked instance groups of `email` match `groups`. `linked` are the names and IdP
+/// groups of all linked instance groups, whose rows the caller has locked.
+async fn sync_groups(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    email: &str,
+    groups: &[String],
+    linked: &[(String, String)],
+) -> Result<()> {
+    let (join, leave): (Vec<_>, Vec<_>) =
+        linked.iter().partition(|(_, external_id)| groups.contains(external_id));
+    let names = |l: Vec<&(String, String)>| l.into_iter().map(|g| g.0.clone()).collect::<Vec<_>>();
+    let left: Vec<String> = sqlx::query_scalar(
+        "DELETE FROM email_to_igroup WHERE email = $1 AND igroup = ANY($2) RETURNING igroup",
+    )
+    .bind(email)
+    .bind(names(leave))
+    .fetch_all(&mut **tx)
+    .await?;
+    let joined: Vec<String> = sqlx::query_scalar(
+        "INSERT INTO email_to_igroup (email, igroup) SELECT $1, unnest($2::text[])
+         ON CONFLICT DO NOTHING RETURNING igroup",
+    )
+    .bind(email)
+    .bind(names(join))
+    .fetch_all(&mut **tx)
+    .await?;
+    for (operation, group) in left
+        .iter()
+        .map(|g| ("igroup.removeuser", g))
+        .chain(joined.iter().map(|g| ("igroup.adduser", g)))
+    {
+        audit_log(
+            &mut **tx,
+            &author(email, None),
+            operation,
+            ActionKind::Update,
+            "global",
+            Some(group),
+            Some([("email", email)].into()),
+        )
+        .await?;
+    }
+    let role = compute_effective_instance_role(email, tx).await?;
+    apply_instance_role(email, role.as_deref(), tx).await
 }
 
 fn verified_email(
@@ -446,6 +524,18 @@ async fn sign_in(
     cookies: Cookies,
 ) -> Result<()> {
     let mut tx = db.begin().await?;
+    // Before the account's row, the order in which changes of a group lock them.
+    let linked: Vec<(String, String)> = match identity.groups {
+        Some(_) => {
+            sqlx::query_as(
+                "SELECT name, external_id FROM instance_group WHERE external_id IS NOT NULL
+                 ORDER BY name FOR SHARE",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+        }
+        None => vec![],
+    };
     let known: Option<String> = sqlx::query_scalar(
         "SELECT email FROM fork_sso_identity WHERE issuer = $1 AND subject = $2",
     )
@@ -513,6 +603,13 @@ async fn sign_in(
         }
     };
 
+    ensure_instance_username(&mut tx, &email).await?;
+    if let Some(groups) = &identity.groups {
+        sync_groups(&mut tx, &email, groups, &linked).await?;
+        sync_group_members(&mut tx, None, Some(std::slice::from_ref(&email))).await?;
+    }
+
+    // After the groups, which can change it.
     let super_admin: bool =
         sqlx::query_scalar("SELECT super_admin FROM password WHERE email = $1 AND NOT disabled")
             .bind(&email)
@@ -534,6 +631,15 @@ async fn sign_in(
     Ok(())
 }
 
+fn author(email: &str, token_prefix: Option<String>) -> AuditAuthor {
+    AuditAuthor {
+        email: email.to_string(),
+        username: email.to_string(),
+        username_override: None,
+        token_prefix,
+    }
+}
+
 async fn audit(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     email: &str,
@@ -543,12 +649,7 @@ async fn audit(
     let prefix = token.and_then(|t| t.get(..10)).map(str::to_string);
     audit_log(
         &mut **tx,
-        &AuditAuthor {
-            email: email.to_string(),
-            username: email.to_string(),
-            username_override: None,
-            token_prefix: prefix.clone(),
-        },
+        &author(email, prefix.clone()),
         operation,
         ActionKind::Create,
         "global",
@@ -608,6 +709,23 @@ mod tests {
         assert_eq!(go(Some("password"), false, true), Some(FirstLogin::Link));
         assert_eq!(go(Some("keycloak"), true, false), None);
         assert_eq!(go(Some("password"), true, true), None);
+    }
+
+    #[test]
+    fn groups_come_from_the_named_claim() {
+        let read = |claims: serde_json::Value, claim| {
+            let token = format!("h.{}.s", URL_SAFE_NO_PAD.encode(claims.to_string()));
+            groups_in(&token, claim).ok()
+        };
+        let list = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let both = serde_json::json!({ "groups": ["a", "b"] });
+        assert_eq!(read(both.clone(), "groups"), list(&["a", "b"]));
+        assert_eq!(read(both, "roles"), list(&[]));
+        assert_eq!(read(serde_json::json!({ "groups": null }), "groups"), list(&[]));
+        assert_eq!(read(serde_json::json!({ "groups": "a" }), "groups"), list(&["a"]));
+        assert_eq!(read(serde_json::json!({ "groups": [1] }), "groups"), None);
+        assert_eq!(read(serde_json::json!({ "groups": { "a": true } }), "groups"), None);
+        assert!(groups_in("broken", "groups").is_err());
     }
 
     #[test]

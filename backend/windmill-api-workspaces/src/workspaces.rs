@@ -2269,14 +2269,27 @@ async fn edit_auto_invite(
 
 
 async fn edit_instance_groups(
-    _authed: ApiAuthed,
-    Extension(_db): Extension<DB>,
-    Path(_w_id): Path<String>,
-    Json(_config): Json<serde_json::Value>,
+    authed: ApiAuthed,
+    Extension(db): Extension<DB>,
+    Path(w_id): Path<String>,
+    Json(config): Json<crate::fork_group_members::InstanceGroupsConfig>,
 ) -> Result<String> {
-    Err(Error::BadRequest(
-        "Instance groups are only available on Windmill Enterprise Edition".to_string(),
-    ))
+    require_admin(authed.is_admin, &authed.username)?;
+    let mut tx = db.begin().await?;
+    crate::fork_group_members::set_instance_groups(&mut tx, &w_id, &config).await?;
+    let groups = config.groups.join(", ");
+    audit_log(
+        &mut *tx,
+        &authed,
+        "workspaces.edit_instance_groups",
+        ActionKind::Update,
+        &w_id,
+        Some(&authed.email),
+        Some([("groups", groups.as_str())].into()),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(format!("Edited the instance groups of workspace {w_id}"))
 }
 
 async fn edit_webhook(

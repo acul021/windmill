@@ -42,6 +42,8 @@ Components that only a removed branch used stay in the tree as unused files.
 
 - `backend/windmill-api/src/fork_sso.rs` is the login, with its table in the `fork_sso_identity`
   migration. `oauth2_oss.rs` calls it in place of upstream's stubs.
+- `backend/windmill-api-workspaces/src/fork_group_members.rs` gives instance groups access to
+  workspaces. The endpoint `edit_instance_groups` and the group functions in `groups.rs` call it.
 - The user limits in `oauth2_oss.rs` are gone.
 - The Cargo feature set `oss` no longer includes `no_auth`.
 - The `Dockerfile` accepts `CARGO_PROFILE_RELEASE_LTO` and `CARGO_PROFILE_RELEASE_DEBUG`.
@@ -59,7 +61,21 @@ allowed domains as well.
 
 The first login creates the account and binds it to the Keycloak user, not to the email address.
 An existing password account is not linked unless `require_preexisting_user_for_oauth` is on.
-Keycloak groups are not read.
+
+### Groups
+
+The instance setting "SSO groups claim" names the claim of the ID token that lists a user's groups.
+Every login then updates the user's membership in the instance groups that have an "IdP group".
+The IdP group has to be spelled exactly like the value in the claim.
+
+- Instance groups without an IdP group are never changed by a login.
+- A login without the claim removes the user from all linked groups, because Keycloak leaves the
+  claim out for a user without groups.
+- A change in Keycloak takes effect at the next login. It does not end a running session.
+
+A workspace admin chooses under "Auto-add members" which instance groups have access and with which
+role. Members are added and removed with their groups. Removing someone from a workspace also deletes
+their drafts there. Members added by hand are never touched.
 
 ## Container images
 
@@ -101,7 +117,8 @@ The AGPL also requires that users of the instance can get this source code.
 empty database, Keycloak with `fork/e2e/realm.json` on port 18080 and the server on port 18000:
 
 ```bash
-docker run --rm -p 127.0.0.1:18080:8080 -v "$PWD/fork/e2e:/opt/keycloak/data/import:ro" \
+docker run --rm -p 127.0.0.1:18080:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin -v "$PWD/fork/e2e:/opt/keycloak/data/import:ro" \
   quay.io/keycloak/keycloak:26.4 start-dev --import-realm
 python3 fork/e2e/test_sso.py http://localhost:18000
 ```
