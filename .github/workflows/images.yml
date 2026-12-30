@@ -175,11 +175,32 @@ jobs:
             /usr/local/cargo/git/db
           key: rust-${{ github.run_id }}
           restore-keys: rust-
+      # sccache covers everything but the last crate and its linking. This shows
+      # how much of that is the linker. A wrapper in front of the real clang,
+      # because other linker options would invalidate the whole cache.
+      - name: Measure the linker
+        run: |
+          cat > /usr/local/bin/clang <<'SH'
+          #!/bin/sh
+          start=$(date +%s)
+          /usr/bin/clang "$@"
+          status=$?
+          seconds=$(($(date +%s) - start))
+          [ "$seconds" -lt 2 ] || echo "clang ran ${seconds}s, finished $(date +%T)" >> /tmp/linker.log
+          exit $status
+          SH
+          chmod +x /usr/local/bin/clang
+          test "$(command -v clang)" = /usr/local/bin/clang
       - run: cargo build --release --features "$FEATURES"
         working-directory: backend
       # Also after a failure, so that the next attempt continues from here.
       - if: always()
-        run: sccache --show-stats; sccache --stop-server || true; df -h /; du -sh /sccache
+        run: |
+          cat /tmp/linker.log || true
+          sccache --show-stats
+          sccache --stop-server || true
+          df -h /
+          du -sh /sccache
       - if: always()
         uses: actions/cache/save@v6
         with:
