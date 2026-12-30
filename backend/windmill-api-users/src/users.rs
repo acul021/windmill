@@ -1519,6 +1519,7 @@ async fn convert_user_to_group(
 ) -> Result<String> {
     require_admin(authed.is_admin, &authed.username)?;
     let mut tx = db.begin().await?;
+    crate::fork_group_lock::lock_group_changes(&mut tx).await?;
 
     // Get user email and current status
     let user_info = sqlx::query!(
@@ -1836,6 +1837,7 @@ async fn delete_user(
     require_super_admin(&db, &authed).await?;
     forbid_superadmin_job_token(&db, &authed.email, job_id).await?;
     let mut tx = db.begin().await?;
+    crate::fork_group_lock::lock_group_changes(&mut tx).await?;
 
     if windmill_api_auth::scopes::is_provision_token(&authed) {
         // A missing row locks nothing: an account created at that address meanwhile would be
@@ -1990,6 +1992,7 @@ async fn change_user_email(
     }
 
     let mut tx = db.begin().await?;
+    crate::fork_group_lock::lock_group_changes(&mut tx).await?;
 
     // FOR UPDATE serializes concurrent moves of *this* account. Two moves of different accounts
     // onto the same destination are stopped by the `password` primary key instead, which is why the

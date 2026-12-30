@@ -44,7 +44,10 @@ Components that only a removed branch used stay in the tree as unused files.
   migration. `oauth2_oss.rs` calls it in place of upstream's stubs.
 - `backend/windmill-api-workspaces/src/fork_group_members.rs` gives instance groups access to
   workspaces. The endpoint `edit_instance_groups` and the group functions in `groups.rs` call it.
+  Every function that changes groups, or accounts and workspaces as a whole, first calls
+  `lock_group_changes`. Check after an upstream update that new ones do too.
 - The user limits in `oauth2_oss.rs` are gone.
+- `go_executor.rs` uses the worker's `GOPRIVATE` and `GOPROXY` without a license.
 - The Cargo feature set `oss` no longer includes `no_auth`.
 - The `Dockerfile` accepts `CARGO_PROFILE_RELEASE_LTO` and `CARGO_PROFILE_RELEASE_DEBUG`.
 - `noUnusedLocals` is off in the frontend, because removed branches leave unused imports behind.
@@ -76,6 +79,9 @@ The IdP group has to be spelled exactly like the value in the claim.
 A workspace admin chooses under "Auto-add members" which instance groups have access and with which
 role. Members are added and removed with their groups. Removing someone from a workspace also deletes
 their drafts there. Members added by hand are never touched.
+
+An account that already goes by different usernames in several workspaces cannot be added through a
+group. The server logs a warning. Give it one username in the instance settings first.
 
 ## Container images
 

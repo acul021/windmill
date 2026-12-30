@@ -90,6 +90,7 @@ pub(crate) async fn change_workspace_id(
     }
 
     let mut tx = db.begin().await?;
+    crate::fork_group_members::lock_group_changes(&mut tx).await?;
 
     // The settings copy below carries every data table entry to the new id, which fork cleanup of
     // the old id cannot see until this commits: without the lock it could drop a copy the renamed

@@ -313,6 +313,8 @@ sign_in("dora")
 check("members copied into a dev workspace stay",
       before is not None and member(DORA, "team-dev") == before, (before, member(DORA, "team-dev")))
 
+status, text = api("w/team-dev/users/convert_to_group/dora", method="POST", ok=False)
+check("someone without a listed group cannot be converted", status == 400, (status, text))
 api("groups/adduser/developers", {"email": "Emil@Example.com"})
 check("the spelling of an address does not matter", member(EMIL) is not None, member(EMIL))
 api("groups/removeuser/developers", {"email": EMIL})
@@ -355,6 +357,14 @@ setting("sso_groups_claim", "email_verified")
 refused_login = Browser().login("dora")
 check("a claim that is no list of groups stops the login", refused_login[0] >= 400, refused_login)
 setting("sso_groups_claim", "")
+
+api("groups/adduser/developers", {"email": EMIL})
+before = member(EMIL)
+api("w/team/workspaces/change_workspace_id", {"new_id": "renamed", "new_name": "renamed"})
+check("renaming a workspace keeps its group members",
+      before is not None and member(EMIL, "renamed") == before, (before, member(EMIL, "renamed")))
+api("groups/removeuser/developers", {"email": EMIL})
+check("and they still leave with their group", member(EMIL, "renamed") is None)
 
 print(f"{failures} failed" if failures else "all passed")
 sys.exit(bool(failures))

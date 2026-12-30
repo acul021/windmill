@@ -606,6 +606,7 @@ pub(crate) async fn offboard_global_user(
     }
 
     let mut tx = db.begin().await?;
+    windmill_api_users::fork_group_lock::lock_group_changes(&mut tx).await?;
 
     let mut total_summary = OffboardSummary {
         scripts_reassigned: 0,

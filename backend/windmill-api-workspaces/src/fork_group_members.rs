@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::{Postgres, Transaction};
+pub use windmill_api_users::fork_group_lock::lock_group_changes;
 use windmill_api_users::users::{delete_workspace_user_internal, set_workspace_role};
 use windmill_audit::{audit_oss::audit_log, ActionKind};
 use windmill_common::{
@@ -50,16 +51,6 @@ impl Member {
         (via.get("source")?.as_str()? == "instance_group")
             .then(|| via.get("group").and_then(|g| g.as_str()).unwrap_or_default())
     }
-}
-
-/// Lets one transaction at a time change groups, their members or the groups of a workspace.
-/// Such a change locks rows of groups, accounts, settings and members in an order that depends
-/// on the change, so without this two of them can deadlock or miss each other. Take it first.
-pub async fn lock_group_changes(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('fork_group_members'))")
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
 }
 
 /// Makes the group members of workspaces match their instance groups.
@@ -167,6 +158,9 @@ async fn sync_workspace(
                 // more rights than intended.
                 if !role_order.contains(&role) {
                     tracing::warn!("Group {group} has the unknown role {role} in {w_id}");
+                    if current.is_some_and(|m| m.group().is_some()) {
+                        revoke_role(tx, w_id, &email, &role).await?;
+                    }
                     continue;
                 }
                 match current {
@@ -178,6 +172,30 @@ async fn sync_workspace(
             }
             (None, None) => {}
         }
+    }
+    Ok(())
+}
+
+/// Leaves a member with a role that does not exist, which grants nothing.
+async fn revoke_role(
+    tx: &mut Transaction<'_, Postgres>,
+    w_id: &str,
+    email: &str,
+    role: &str,
+) -> Result<()> {
+    let username: Option<String> = sqlx::query_scalar(
+        "UPDATE usr SET is_admin = false, operator = true, workspace_role = $3
+         WHERE workspace_id = $1 AND email = $2 AND (is_admin OR workspace_role IS DISTINCT FROM $3)
+         RETURNING username",
+    )
+    .bind(w_id)
+    .bind(email)
+    .bind(role)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(username) = username {
+        windmill_common::roles::invalidate_member_role_cache(w_id, &username);
+        audit(tx, w_id, "users.update", ActionKind::Update, email).await?;
     }
     Ok(())
 }
